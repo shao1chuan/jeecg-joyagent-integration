@@ -4,7 +4,7 @@ status: backlog
 created: 2025-09-03T04:40:07Z
 progress: 0%
 prd: .claude/prds/jeecg-joyagent-sso-integration.md
-github: [Will be updated when synced to GitHub]
+github: https://github.com/shao1chuan/jeecg-joyagent-integration/issues/1
 ---
 
 # Epic: JeecgBoot-JoyAgent SSO Integration
@@ -208,15 +208,15 @@ High-level task categories that will be created:
 4. Permission annotation framework (enables RBAC enforcement)
 
 ## Tasks Created
-- [ ] 001.md - JWT Authentication Infrastructure in JeecgBoot (parallel: true)
-- [ ] 002.md - JWT Validation Layer in JoyAgent (parallel: false, depends on 001)
-- [ ] 003.md - Multi-Tenant Database Schema Updates (parallel: true)
-- [ ] 004.md - RBAC Permission System Implementation (parallel: false, depends on 002,003)
-- [ ] 005.md - Frontend Integration and Reverse Proxy Setup (parallel: true, depends on 001,002)
-- [ ] 006.md - Audit and Cross-System Monitoring (parallel: true, depends on 004)
-- [ ] 007.md - Security Hardening and Production Deployment (parallel: false, depends on 005,006)
+- [ ] #2 - JWT Authentication Infrastructure in JeecgBoot (parallel: true)
+- [ ] #3 - JWT Validation Layer in JoyAgent (parallel: false)
+- [ ] #4 - Multi-Tenant Database Schema Updates (parallel: true)  
+- [ ] #5 - RBAC Permission System Implementation (parallel: false)
+- [ ] #6 - Frontend Integration and Reverse Proxy Setup (parallel: true)
+- [ ] #7 - Audit and Cross-System Monitoring (parallel: true)
+- [ ] #8 - Security Hardening and Production Deployment (parallel: false)
 
 Total tasks: 7
-Parallel tasks: 3 (001, 003, 005, 006 can run in parallel at different phases)
-Sequential tasks: 4 (002, 004, 007 have dependencies)
+Parallel tasks: 4
+Sequential tasks: 3
 Estimated total effort: 56 hours

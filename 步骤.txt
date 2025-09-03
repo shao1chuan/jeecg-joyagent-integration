@@ -1,0 +1,7 @@
+/pm:prd-new
+输入项目名字
+/pm:init
+/pm:prd-new
+/pm:prd-parse
+/pm:epic-decompose
+/pm:epic-sync
