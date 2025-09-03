@@ -1,0 +1,317 @@
+jeecg-joyagent-sso-integration
+一、Architecture & Integration Approach
+1) Integration Strategy（结论版）
+采用并列微服务：JeecgBoot（认证/授权中心，RBAC、菜单、租户、部门、审计） + JoyAgent（Agent/Task/Model 等业务）。
+低耦合对接：通过 JWT + 反向代理/网关 打通。JeecgBoot 不嵌 JoyAgent 代码，仅在菜单中挂载入口、提供统一登录与权限下发。
+理由：隔离构建与依赖、便于独立扩缩容、升级回滚更安全、权限集中管理更清晰。
+2) Authentication Flow
+单向 SSO（首选）：用户只在 JeecgBoot 登录，获取 JWT（建议 RSA 签名）；前端调用 JoyAgent API 时带 Authorization: Bearer <token>；JoyAgent 用 Jeecg 公钥校验并基于 Claims 做鉴权。
+可演进：后续如需对外生态接入，可升级为 OIDC（Keycloak / Spring Authorization Server），两端都作为资源服务器。
+
+3) User Management
+
+全部在 JeecgBoot 管理（用户、角色、权限、部门、租户、第三方登录）。
+
+JoyAgent 不再自建用户体系，仅在业务表中镜像必要审计字段（tenant_id / dept_id / created_by ...）。
+
+二、RBAC Requirements
+
+4) Permission Model
+
+权限点命名建议：统一前缀 joy:，与 JeecgBoot 菜单/按钮权限一一对应。
+
+Agent：joy:agent:create|view|update|delete|deploy|share
+
+Task/Run：joy:task:create|run|cancel|list|log|retry
+
+Model/Secret：joy:model:register|use|delete、joy:secret:manage
+
+Dataset（如有）：joy:data:register|use|delete
+
+系统级：joy:admin:tenant|dept|quota|audit
+
+角色建议（映射到 Jeecg 角色）：
+
+JOY_ADMIN（全量权限，含租户策略配置）
+
+JOY_CREATOR（创建/编辑 Agent、注册模型密钥）
+
+JOY_OPERATOR（运行任务、查看日志、重试/取消）
+
+JOY_VIEWER（只读）
+
+JOY_AUDITOR（只读 + 全量审计可见）
+
+粒度：
+
+系统级：平台管理与全局开关。
+
+租户级：必须（tenant_id 限定）。
+
+部门级：建议开启（dept_id 级别的数据权限）。
+
+行级：按 created_by/owner_id 控制是否仅作者/成员可操作。
+
+5) Multi-tenancy
+
+强隔离：JoyAgent 所有核心表（agent、task、run、artifact、secret、model_ref、dataset_ref…）必须含 tenant_id，并建立联合索引。
+
+跨租户访问：默认禁止；必要时仅允许通过受控网关服务以系统身份跨租户读取（需审批与审计）。
+
+部门隔离：在租户内按 dept_id 做可见性与可操作性控制（Jeecg 的部门树 + 数据权限拦截器）。
+
+实现要点：MyBatis 拦截器自动注入 tenant_id/dept_id 条件；从 JWT Claims 取值，不允许从请求参数覆盖。
+
+三、Frontend Integration
+
+6) User Experience
+
+方式首选：反向代理同域名路径
+
+https://your.domain/ → JeecgBoot UI
+
+https://your.domain/joyagent/ → JoyAgent UI（Nginx / Gateway 反代到 3000）
+
+JeecgBoot 菜单表加“外链/路由”指向 /joyagent，并绑定相应权限点以控制可见性。
+
+备选：微前端（Module Federation / qiankun）作为 Jeecg 子应用；或 iframe（最快落地但体验略弱）。
+
+优势：同域免 CORS、统一导航栏与会话、最小侵入。
+
+四、Data & Security
+
+7) Data Sharing & Audit & Compliance
+
+数据访问：
+
+JoyAgent 可调用 Jeecg 的业务 API（On-behalf-of：透传用户 JWT），按用户权限与租户/部门隔离校验。
+
+敏感资源（如第三方 API Key）在 JoyAgent 侧以KMS/密文保存，调用端仅得“使用权”而非明文。
+
+审计链路：
+
+统一 Trace Id：前端生成 X-Request-Id，网关注入到两端；两侧日志都打印 user_id/tenant_id/dept_id/role/permissions/hash 与 ip/ua。
+
+操作审计表：Jeecg 与 JoyAgent 各自记录，但汇聚到统一审计仓（ELK/ClickHouse/Kafka）。
+
+合规（可选目标）：
+
+GDPR/SOC2 基线：最小化收集、数据分类分级、加密存储、密钥轮换、日志留存策略（90/180/365 天）、访问审批闭环、敏感操作二次确认。
+
+加密：传输全链路 TLS；存储对密钥/密文/敏感字段（如第三方 Token）进行加密；禁止明文落库/日志。
+
+五、Technical Constraints
+
+8) Deployment
+
+形态：
+
+单机：jeecg-boot + joyagent-api + joyagent-ui + nginx + mysql/redis。
+
+分布式：各服务独立容器/Pod，配合 Nginx/Ingress + Redis + MQ(可选) + Prometheus + Loki/ELK。
+
+性能要求（认证集成段）：
+
+JWT 校验走 本地公钥缓存，避免频繁请求；签名算法选 RS256；TTL 建议 2h，支持 Refresh Token（24–72h）。
+
+鉴权注解与网关限流对高频接口做白名单优化（如只读查询）。
+
+数据库策略：
+
+各用各库（首选）：Jeecg 管用户/权限；JoyAgent 管业务。通过 JWT Claims 做“软关联”。
+
+必要信息同步：不落库或仅落审计镜像（created_by/tenant_id/dept_id）。
+
+六、Business Context
+
+9) Primary Use Cases
+
+用户画像：
+
+管理员（平台/租户/安全审计）、业务操作者（发起/监控任务）、Agent 创作者（配置模型与流程）、只读观众（查看运行结果）、审计员。
+
+价值主张：
+
+统一登录与权限合规（Jeecg 统一 RBAC + 多租户/部门）
+
+Agent 研发与运行解耦（JoyAgent 专注业务/算力）
+
+全链路审计与追踪（跨系统一致的 TraceId/用户上下文）
+
+需要 RBAC 的核心流程：
+
+创建/编辑/删除 Agent（Creator/Admin）
+
+运行/停止/重试任务与查看日志（Operator/Viewer）
+
+绑定第三方模型/密钥（Creator/Admin）
+
+跨部门/租户分享与授权（Admin 控制）
+
+审计回放与导出（Auditor/Admin）
+
+附：落地关键件（拿来即用）
+A. JWT Claims（建议统一格式）
+{
+  "sub": "u_12345",
+  "username": "alice",
+  "roles": ["JOY_CREATOR","JOY_OPERATOR"],
+  "permissions": [
+    "joy:agent:create","joy:agent:view","joy:task:run","joy:task:log"
+  ],
+  "tenantId": "t_demo",
+  "deptId": "d_ai",
+  "exp": 1735776000,
+  "iss": "jeecg-boot",
+  "jti": "req-7f1c..."
+}
+
+B. JoyAgent 侧权限注解（示例）
+@RestController
+@RequestMapping("/api/joy/agents")
+public class AgentController {
+
+  @PreAuthorize("hasAuthority('joy:agent:view')")
+  @GetMapping
+  public Page<AgentVO> list(AgentQuery q) { ... }
+
+  @PreAuthorize("hasAuthority('joy:agent:create')")
+  @PostMapping
+  public AgentVO create(@RequestBody AgentCreateReq req, @AuthenticationPrincipal UserCtx u) { ... }
+
+  @PreAuthorize("hasAuthority('joy:agent:delete')")
+  @DeleteMapping("/{id}")
+  public void delete(@PathVariable String id) { ... }
+}
+
+C. JoyAgent 核心表审计字段（DDL 片段）
+ALTER TABLE joy_agent
+  ADD COLUMN tenant_id   varchar(64) NOT NULL,
+  ADD COLUMN dept_id     varchar(64),
+  ADD COLUMN created_by  varchar(64) NOT NULL,
+  ADD COLUMN created_time timestamp   NOT NULL DEFAULT now(),
+  ADD COLUMN updated_by  varchar(64),
+  ADD COLUMN updated_time timestamp;
+
+CREATE INDEX idx_joy_agent_tenant ON joy_agent(tenant_id);
+CREATE INDEX idx_joy_agent_dept   ON joy_agent(dept_id);
+
+D. 网关 / Nginx 统一入口（片段）
+server {
+  listen 80;
+  server_name your.domain;
+
+  # Jeecg UI
+  location / {
+    proxy_pass http://jeecg-ui:80;
+  }
+
+  # JoyAgent UI
+  location /joyagent/ {
+    proxy_pass http://joyagent-ui:3000;
+    proxy_set_header X-Forwarded-Prefix /joyagent;
+  }
+
+  # JoyAgent API
+  location /joyapi/ {
+    proxy_pass http://joyagent-api:8080/;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Request-Id $request_id;
+  }
+}
+
+E. 菜单与权限（Jeecg 端思路）
+
+在 sys_permission 新增路由 /joyagent，并按上文权限点（joy:*）配置按钮权限。
+
+将 JOY_ADMIN / JOY_CREATOR / JOY_OPERATOR / JOY_VIEWER / JOY_AUDITOR 角色与权限点做角色授权。
+
+前端路由守卫按权限隐藏/禁用菜单与按钮。
+
+F. Token 生命周期与吊销策略
+
+Access Token：2 小时；Refresh Token：24–72 小时。
+
+吊销：
+
+用户在 Jeecg 侧「强制下线」→ 将 jti 放入短期黑名单（Redis，TTL=剩余有效期）。
+
+JoyAgent 校验通过后再 查询黑名单缓存（可选，QPS 高时只对敏感接口查）。
+
+密钥轮换：RS256 Key 每 30–90 天轮换，提供 /.well-known/jwks.json（或 Jeecg /sys/jwks）给 JoyAgent 拉取公钥并缓存。
+
+G. 跨系统审计规范
+
+请求头：Authorization、X-Request-Id、X-Real-IP、X-Forwarded-For
+
+日志字段：ts, level, trace_id, span_id, user_id, username, tenant_id, dept_id, roles, perms_hash, uri, method, status, cost_ms, ip, ua
+
+审计事件：LOGIN / LOGOUT / AGENT_CREATE / TASK_RUN / SECRET_UPDATE / PERMISSION_CHANGE / TENANT_POLICY_CHANGE 等。
+
+可直接粘贴的 PRD（骨架）
+
+标题：JoyAgent × JeecgBoot 统一认证与权限集成 PRD（微服务模式）
+
+1. 目标与范围
+
+目标：实现 JeecgBoot 统一登录/权限，JoyAgent 独立业务微服务，前后端同域无缝体验，满足多租户/部门/合规审计。
+
+范围：认证授权、前端集成、权限矩阵、租户与数据权限、审计、部署与运维。
+
+2. 架构
+
+并列微服务 + 统一网关/反代；JWT（RS256）+ Claims 传递用户上下文；两侧各管各的数据库。
+
+组件：JeecgBoot、JoyAgent API/UI、Nginx、Redis、MySQL/PG、ELK/Prom（可选 MQ）。
+
+3. 认证与 SSO
+
+登录入口：Jeecg /sys/login → 发放 Access/Refresh Token（RS256）。
+
+JoyAgent：本地公钥验签 + 权限注解 + 多租户/部门拦截器。
+
+Token 生命周期、刷新与吊销策略详见规范 G。
+
+4. RBAC 权限模型
+
+权限点：joy:* 系列（详见上文矩阵）。
+
+角色：JOY_ADMIN / JOY_CREATOR / JOY_OPERATOR / JOY_VIEWER / JOY_AUDITOR。
+
+绑定：在 Jeecg 角色与菜单/按钮权限配置中分配。
+
+5. 多租户/部门与数据权限
+
+所有核心表含 tenant_id、建议含 dept_id、created_by。
+
+ORM 拦截器自动注入；禁止通过参数绕过。
+
+跨租户默认禁止，特殊场景走系统服务账号与审计。
+
+6. 前端集成与导航
+
+Nginx 路由 /joyagent；Jeecg 菜单挂载；前后端同域。
+
+权限驱动的菜单/按钮显隐。
+
+7. 数据共享与合规
+
+OBO 模式调用 Jeecg 业务 API；敏感字段加密；KMS/密钥轮换。
+
+审计链路统一（TraceId、事件模型、日志字段）。
+
+8. 部署与性能
+
+单机/分布式两种形态；限流、缓存、公钥轮换策略。
+
+健康检查、监控指标、日志采集。
+
+9. 里程碑
+
+M1：JWT 验签接入 + 权限注解打通
+
+M2：菜单集成 + 多租户拦截器生效
+
+M3：审计统一 + 网关与监控
+
+M4：合规与安全加固（密钥轮换、黑名单、数据加密）
